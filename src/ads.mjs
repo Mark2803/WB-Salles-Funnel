@@ -489,6 +489,21 @@ export function snapshotForecasts(db, settings, today = todayMsk()) {
 
 const pick = (e) => ({ profitPerClick: e.profitPerClick, profitPer100Clicks: e.profitPer100Clicks, profitPerOrder: e.profitPerOrder, costPerOrder: e.costPerOrder, drrPct: e.drrPct, profitPerOrderAfterAds: e.profitPerOrderAfterAds, breakEvenBid: e.breakEvenBid, targetBid: e.targetBid, adShareOfMarginPct: e.adShareOfMarginPct });
 
+/**
+ * Короткий вывод по кампании для свёрнутой строки: в плюс / в минус / скорее… / мало данных.
+ * Те же правила, что у советов (adRecommendations): сравниваем прибыль со 100 кликов в худшем и лучшем варианте.
+ */
+export function adVerdict({ econ, range, fact, inputs }) {
+  if (inputs.status === 4) return { key: 'idle', text: 'не запущена' };
+  if (inputs.profitPerUnit == null) return { key: 'nodata', text: 'нет себестоимости' };
+  const clicks = fact?.clicks ?? 0;
+  if (clicks >= MIN_CLICKS_FOR_CR && fact.orders === 0) return { key: 'minus', text: 'в минус' };
+  if (!range?.pess || econ.profitPer100Clicks == null) return { key: 'nodata', text: 'мало данных' };
+  if (range.opt.profitPer100Clicks != null && range.opt.profitPer100Clicks < 0) return { key: 'minus', text: 'в минус' };
+  if (range.pess.profitPer100Clicks != null && range.pess.profitPer100Clicks >= 0) return { key: 'plus', text: 'в плюс' };
+  return econ.profitPer100Clicks >= 0 ? { key: 'likely_plus', text: 'скорее в плюс' } : { key: 'likely_minus', text: 'скорее в минус' };
+}
+
 /** Карточки «Реклама»: каждая кампания × товар — вводные, прогноз, факт, сравнение, сценарии и советы. */
 export function adsOverview(db, settings, today = todayMsk()) {
   const out = [];
@@ -504,6 +519,9 @@ export function adsOverview(db, settings, today = todayMsk()) {
       const current = forecasts.at(-1) || null;
       const factSinceForecast = current ? adFact(db, c.advertId, nmId, current.startDate, today, inputs.price, { withOthers: c.nmIds.length <= 1 }) : null;
       const recommended = c.recommended?.[nmId] || null;
+      // Последние 7 дней — для свёрнутой строки и общего итога вкладки
+      const week = adFact(db, c.advertId, nmId, addDays(today, -6), today, inputs.price, { withOthers: c.nmIds.length <= 1 });
+      const rangeOut = range.pess ? { pess: range.pess, opt: range.opt } : null;
       out.push({
         campaign: { ...c, nmIds: undefined },
         nmId,
@@ -518,6 +536,10 @@ export function adsOverview(db, settings, today = todayMsk()) {
         budget: budgetPlan(inputs, range, fact, { stockUnits: summary.snapshot.stocks_wb }),
         recommended,
         fact,
+        week,
+        // Прибыль после рекламы за 7 дней: заказы с рекламы × маржа с заказа (с учётом выкупа) − расход
+        weekProfit: econ.profitPerOrder != null ? round(week.orders * econ.profitPerOrder - week.spend, 0) : null,
+        verdict: adVerdict({ econ, range: rangeOut, fact, inputs }),
         forecast: current,
         forecastHistory: forecasts.slice(0, -1).map((f) => ({ createdAt: f.createdAt, reason: f.reason, drrPct: f.forecast.drrPct, perDay: f.forecast.perDay })),
         comparison: current ? compareForecast(current.forecast, factSinceForecast) : null,

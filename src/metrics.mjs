@@ -504,19 +504,64 @@ export function productSummary(db, p, settings, today = todayMsk(), period = nul
   };
 }
 
-// ---------- Подробно по товару: ряды по дням ----------
-export function productSeries(db, nmId, days = 30, today = todayMsk()) {
-  const from = addDays(today, -(days - 1));
-  const dates = dateRange(from, today);
-  const funnel = Object.fromEntries(db.prepare('SELECT * FROM funnel_daily WHERE nm_id = ? AND date >= ?').all(nmId, from).map((r) => [r.date, r]));
-  const ads = Object.fromEntries(
+// ---------- Графики по дням для выбранного периода ----------
+// Для коротких периодов (сегодня, вчера, пара дней) график показываем за 14 дней до конца периода — иначе он из одной точки.
+// Длиннее года не рисуем.
+export function chartRange(period) {
+  const days = daysBetween(period.from, period.to) + 1;
+  if (days < 7) return { from: addDays(period.to, -13), to: period.to };
+  if (days > CUSTOM_PERIOD_MAX_DAYS) return { from: addDays(period.to, -(CUSTOM_PERIOD_MAX_DAYS - 1)), to: period.to };
+  return { from: period.from, to: period.to };
+}
+
+/** Весь магазин (отслеживаемые товары) по дням: переходы, корзины, заказы, выкупы, реклама. Для графика на «Сводке». */
+export function storeDaily(db, from, to) {
+  const ids = db.prepare('SELECT nm_id FROM products WHERE active = 1').all().map((r) => r.nm_id);
+  if (!ids.length) return dateRange(from, to).map((date) => ({ date, open: 0, cart: 0, orders: 0, orderSum: 0, buyouts: 0, adSpend: 0 }));
+  const inList = ids.map(() => '?').join(',');
+  const f = Object.fromEntries(
     db
-      .prepare('SELECT date, SUM(views) views, SUM(clicks) clicks, SUM(orders) orders, SUM(spend) spend FROM ads_daily WHERE nm_id = ? AND date >= ? GROUP BY date')
-      .all(nmId, from)
+      .prepare(`SELECT date, SUM(open_count) open, SUM(cart_count) cart, SUM(order_count) orders, SUM(order_sum) orderSum, SUM(buyout_count) buyouts
+        FROM funnel_daily WHERE nm_id IN (${inList}) AND date BETWEEN ? AND ? GROUP BY date`)
+      .all(...ids, from, to)
       .map((r) => [r.date, r]),
   );
-  const snap = Object.fromEntries(db.prepare('SELECT * FROM snapshot_daily WHERE nm_id = ? AND date >= ?').all(nmId, from).map((r) => [r.date, r]));
-  const search = Object.fromEntries(db.prepare('SELECT date, avg_position, visibility FROM search_daily WHERE nm_id = ? AND date >= ?').all(nmId, from).map((r) => [r.date, r]));
+  const a = Object.fromEntries(
+    db
+      .prepare(`SELECT date, SUM(spend) spend FROM ads_daily WHERE nm_id IN (${inList}) AND date BETWEEN ? AND ? GROUP BY date`)
+      .all(...ids, from, to)
+      .map((r) => [r.date, r.spend]),
+  );
+  return dateRange(from, to).map((date) => {
+    const r = f[date];
+    return {
+      date,
+      open: r ? r.open : null,
+      cart: r ? r.cart : null,
+      orders: r ? r.orders : null,
+      orderSum: r ? round(r.orderSum, 0) : null,
+      buyouts: r ? r.buyouts : null,
+      adSpend: round(a[date] ?? 0, 0),
+    };
+  });
+}
+
+// ---------- Подробно по товару: ряды по дням ----------
+export function productSeries(db, nmId, days = 30, today = todayMsk()) {
+  return productSeriesRange(db, nmId, addDays(today, -(days - 1)), today);
+}
+
+export function productSeriesRange(db, nmId, from, to) {
+  const dates = dateRange(from, to);
+  const funnel = Object.fromEntries(db.prepare('SELECT * FROM funnel_daily WHERE nm_id = ? AND date BETWEEN ? AND ?').all(nmId, from, to).map((r) => [r.date, r]));
+  const ads = Object.fromEntries(
+    db
+      .prepare('SELECT date, SUM(views) views, SUM(clicks) clicks, SUM(orders) orders, SUM(spend) spend FROM ads_daily WHERE nm_id = ? AND date BETWEEN ? AND ? GROUP BY date')
+      .all(nmId, from, to)
+      .map((r) => [r.date, r]),
+  );
+  const snap = Object.fromEntries(db.prepare('SELECT * FROM snapshot_daily WHERE nm_id = ? AND date BETWEEN ? AND ?').all(nmId, from, to).map((r) => [r.date, r]));
+  const search = Object.fromEntries(db.prepare('SELECT date, avg_position, visibility FROM search_daily WHERE nm_id = ? AND date BETWEEN ? AND ?').all(nmId, from, to).map((r) => [r.date, r]));
   return dates.map((date) => {
     const f = funnel[date] || {};
     const a = ads[date] || {};

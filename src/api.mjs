@@ -14,10 +14,11 @@ import {
 import { createManagementVerifier, createMockVerifier } from './management-auth.mjs';
 import { getSettings, saveSettings, nowIso } from './db.mjs';
 import { addDays, isDate, todayMsk } from './dates.mjs';
-import { baselineFor, customPeriodError, overview, productSeries, productSummary, summaryPeriod } from './metrics.mjs';
+import { baselineFor, chartRange, customPeriodError, overview, productSeriesRange, productSummary, storeDaily, summaryPeriod } from './metrics.mjs';
 import { STRATEGIES, defaultParams, getStrategy, normalizeParams, planVsFact, simulate, strategyCatalog } from './strategies.mjs';
 import { buildClaudeSummary } from './summary.mjs';
 import { adsCalc, adsOverview, launchForecast, launchForecasts } from './ads.mjs';
+import { planBeforeAfter, productAdvice } from './advice.mjs';
 import { isSyncRunning, lastRuns, runSync } from './sync.mjs';
 
 export class HttpError extends Error {
@@ -118,10 +119,8 @@ export function createApi({ db, cfg, log = console, verifyToken }) {
 
   // ---------- Сводка ----------
   // ?period=today | yesterday | 7 | 14 | 30 | all | custom&from=ГГГГ-ММ-ДД&to=ГГГГ-ММ-ДД (по умолчанию 7 дней)
-  route('GET', '/api/overview', ({ url }) => {
-    const settings = getSettings(db);
-    const today = todayMsk();
-    const runs = lastRuns(db, 1);
+  // Период из адреса запроса — общий для «Сводки» и страницы товара
+  const periodFromUrl = (url, today) => {
     const key = url.searchParams.get('period') || '7';
     let custom = null;
     if (key === 'custom') {
@@ -129,8 +128,26 @@ export function createApi({ db, cfg, log = console, verifyToken }) {
       const err = customPeriodError(custom.from, custom.to, today);
       if (err) throw new HttpError(400, 'BAD_PERIOD', err);
     }
-    const period = summaryPeriod(db, key, today, custom);
-    return { today, period, products: overview(db, settings, today, period), lastSync: runs[0] || null, syncRunning: isSyncRunning(), mock: cfg.mock, settings };
+    return summaryPeriod(db, key, today, custom);
+  };
+
+  route('GET', '/api/overview', ({ url }) => {
+    const settings = getSettings(db);
+    const today = todayMsk();
+    const runs = lastRuns(db, 1);
+    const period = periodFromUrl(url, today);
+    const chart = chartRange(period);
+    return {
+      today,
+      period,
+      products: overview(db, settings, today, period),
+      // Весь магазин по дням — для графика на «Сводке»
+      daily: storeDaily(db, chart.from, chart.to),
+      lastSync: runs[0] || null,
+      syncRunning: isSyncRunning(),
+      mock: cfg.mock,
+      settings,
+    };
   });
 
   // ---------- Товар ----------
@@ -138,15 +155,19 @@ export function createApi({ db, cfg, log = console, verifyToken }) {
     const p = nmIdParam(params.nm, db);
     const settings = getSettings(db);
     const today = todayMsk();
-    const days = Math.min(90, Math.max(7, Number(url.searchParams.get('days')) || 30));
+    // Период — как на «Сводке» (?period=…); тревоги и «дней остатка» по-прежнему по 7/14 дням
+    const period = periodFromUrl(url, today);
+    const chart = chartRange(period);
     const search = db.prepare('SELECT date, avg_position, visibility, queries_json FROM search_daily WHERE nm_id = ? ORDER BY date DESC LIMIT 1').get(p.nm_id);
-    const summary = productSummary(db, p, settings, today);
+    const summary = productSummary(db, p, settings, today, period);
     const hasLiveAds = (summary.campaigns || []).some((c) => [4, 9, 11].includes(c.status));
     return {
+      today,
       summary,
       launch: hasLiveAds ? null : launchForecast(db, settings, p.nm_id, today),
       targetDrrPct: settings.targetDrrPct,
-      series: productSeries(db, p.nm_id, days, today),
+      period,
+      series: productSeriesRange(db, p.nm_id, chart.from, chart.to),
       feedbacks: db.prepare('SELECT id, created_at, rating, text, pros, cons, answered, answer_text FROM feedbacks WHERE nm_id = ? ORDER BY created_at DESC LIMIT 20').all(p.nm_id),
       search: search ? { date: search.date, avgPosition: search.avg_position, visibility: search.visibility, queries: JSON.parse(search.queries_json || '[]') } : null,
       journal: db.prepare('SELECT * FROM journal WHERE nm_id = ? OR nm_id IS NULL ORDER BY date DESC, id DESC LIMIT 50').all(p.nm_id),
@@ -233,8 +254,24 @@ export function createApi({ db, cfg, log = console, verifyToken }) {
       plans: db
         .prepare('SELECT p.*, pr.title AS product_title FROM plans p LEFT JOIN products pr ON pr.nm_id = p.nm_id ORDER BY CASE p.status WHEN \'active\' THEN 0 WHEN \'draft\' THEN 1 ELSE 2 END, p.id DESC')
         .all()
-        .map((p) => ({ ...publicPlan(p), progress: p.status === 'active' ? planVsFact(db, p, today) : null })),
+        .map((p) => ({ ...publicPlan(p), progress: p.status === 'active' ? planVsFact(db, p, today) : null, beforeAfter: p.status !== 'draft' ? planBeforeAfter(db, p, today) : null })),
     };
+  });
+
+  // «Что делать с товаром»: подсказки по реальной воронке за 14 дней
+  route('GET', '/api/advice', () => {
+    const settings = getSettings(db);
+    return { ...productAdvice(db, settings, todayMsk()), settings };
+  });
+
+  // Отметить шаги плана выполненными (список номеров шагов)
+  route('PUT', '/api/plans/:id/checks', ({ params, body }) => {
+    const plan = getPlan(params.id);
+    const s = getStrategy(plan.strategy_key);
+    const max = s?.steps?.length || 0;
+    const checks = [...new Set((Array.isArray(body?.checks) ? body.checks : []).map(Number).filter((i) => Number.isInteger(i) && i >= 0 && i < max))].sort((a, b) => a - b);
+    db.prepare('UPDATE plans SET checks_json = ?, updated_at = ? WHERE id = ?').run(JSON.stringify(checks), nowIso(), plan.id);
+    return { ok: true, checks };
   });
 
   route('GET', '/api/plans/:id', ({ params }) => {
@@ -321,6 +358,8 @@ export function createApi({ db, cfg, log = console, verifyToken }) {
       startDate: p.start_date,
       endDate: p.end_date,
       params: JSON.parse(p.params_json),
+      steps: s?.steps || [],
+      checks: (() => { try { return JSON.parse(p.checks_json || '[]'); } catch { return []; } })(),
       note: p.note,
       totals: forecast?.scenario?.totals || null,
       baseTotals: forecast?.base?.totals || null,

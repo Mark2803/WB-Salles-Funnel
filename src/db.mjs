@@ -271,6 +271,10 @@ const MIGRATIONS = [
     updated_at TEXT
   );
   `,
+  // 10 — отметки шагов плана («Что делать с товаром»): JSON-массив номеров выполненных шагов
+  `
+  ALTER TABLE plans ADD COLUMN checks_json TEXT;
+  `,
 ];
 
 export function openDb(dataDir, { memory = false } = {}) {
