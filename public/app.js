@@ -230,15 +230,28 @@
     setActiveTab('summary');
     $app.innerHTML = '<p class="muted">Загрузка…</p>';
     // Период запоминается в браузере; по умолчанию — 7 дней
-    const PERIODS = [['today', 'Сегодня'], ['yesterday', 'Вчера'], ['7', '7 дней'], ['14', '14 дней'], ['30', '30 дней'], ['all', 'Весь период']];
+    const PERIODS = [['today', 'Сегодня'], ['yesterday', 'Вчера'], ['7', '7 дней'], ['14', '14 дней'], ['30', '30 дней'], ['all', 'Весь период'], ['custom', 'Свои даты']];
     let periodKey = '7';
-    try { periodKey = localStorage.getItem('wbSummaryPeriod') || '7'; } catch { /* браузер без localStorage */ }
-    if (!PERIODS.some(([k]) => k === periodKey)) periodKey = '7';
-    const data = await api(`overview?period=${encodeURIComponent(periodKey)}`);
+    let custom = null; // свои даты из календаря: { from, to }
+    try {
+      periodKey = localStorage.getItem('wbSummaryPeriod') || '7';
+      custom = JSON.parse(localStorage.getItem('wbSummaryCustom') || 'null');
+    } catch { /* браузер без localStorage */ }
+    if (!PERIODS.some(([k]) => k === periodKey) || (periodKey === 'custom' && !(custom?.from && custom?.to))) periodKey = '7';
+    const query = periodKey === 'custom' ? `custom&from=${encodeURIComponent(custom.from)}&to=${encodeURIComponent(custom.to)}` : encodeURIComponent(periodKey);
+    let data;
+    try {
+      data = await api(`overview?period=${query}`);
+    } catch (err) {
+      if (periodKey !== 'custom') throw err;
+      // Сохранённые даты не подошли (например, сменился год) — показываем 7 дней
+      try { localStorage.setItem('wbSummaryPeriod', '7'); } catch { /* браузер без localStorage */ }
+      data = await api('overview?period=7');
+    }
     state.overview = data;
     const per = data.period;
     const fmtDate = (d) => (d ? d.split('-').reverse().join('.') : '—');
-    const perTitle = per.key === 'today' ? 'Сводка за сегодня' : per.key === 'yesterday' ? 'Сводка за вчера' : per.key === 'all' ? 'Сводка за весь период' : `Сводка за ${per.label}`;
+    const perTitle = per.key === 'custom' ? `Сводка за ${per.from === per.to ? fmtDate(per.from) : `${fmtDate(per.from)} — ${fmtDate(per.to)}`}` : per.key === 'today' ? 'Сводка за сегодня' : per.key === 'yesterday' ? 'Сводка за вчера' : per.key === 'all' ? 'Сводка за весь период' : `Сводка за ${per.label}`;
     const perShort = per.key === 'all' ? 'за весь период' : per.key === 'today' || per.key === 'yesterday' ? per.label : per.short;
     const perRange = per.from === per.to ? fmtDate(per.from) : `${fmtDate(per.from)} — ${fmtDate(per.to)}`;
     const perNote = per.key === 'all' ? 'без сравнения' : `сравнение с ${per.prevFrom === per.prevTo ? fmtDate(per.prevFrom) : `${fmtDate(per.prevFrom)} — ${fmtDate(per.prevTo)}`}`;
@@ -269,6 +282,12 @@
         <h1>${esc(perTitle)}</h1>
         <div class="period-switch" role="group" aria-label="Период">${PERIODS.map(([k, l]) => `<button type="button" class="${k === per.key ? 'active' : ''}" data-period="${k}">${l}</button>`).join('')}</div>
       </div>
+      <form class="custom-range ${per.key === 'custom' ? '' : 'hidden'}" id="customRange">
+        <label>с <input type="date" name="from" required min="${esc(per.dataFrom || '')}" max="${esc(data.today)}" value="${esc(custom?.from || per.from)}"></label>
+        <label>по <input type="date" name="to" required min="${esc(per.dataFrom || '')}" max="${esc(data.today)}" value="${esc(custom?.to || per.to)}"></label>
+        <button class="btn small" type="submit">Показать</button>
+        <span class="small down" id="customRangeErr"></span>
+      </form>
       <p class="muted">По ${ps.length} артикулам · ${esc(perRange)} · ${esc(perNote)} · данные по дням есть с ${esc(fmtDate(per.dataFrom))}</p>
       ${shortData ? `<div class="warn">Данные в базе есть только с ${esc(fmtDate(per.dataFrom))}, поэтому цифры не за полный период. Воронка копит историю сама — каждый день добавляется новый.</div>` : ''}
       ${hasData ? '' : '<div class="warn">Данных пока нет. Первый сбор начнётся сам в течение 10 минут после запуска (или нажмите «Обновить сейчас» вверху) и займёт несколько минут.</div>'}
@@ -317,10 +336,31 @@
     $app.querySelectorAll('tr[data-nm]').forEach((tr) => tr.addEventListener('click', () => (location.hash = `#/product/${tr.dataset.nm}`)));
     $app.querySelectorAll('[data-period]').forEach((b) =>
       b.addEventListener('click', () => {
+        // «Свои даты» сначала только открывает календарь; период меняется по кнопке «Показать»
+        if (b.dataset.period === 'custom') {
+          document.getElementById('customRange').classList.remove('hidden');
+          document.querySelector('#customRange input[name=from]').focus();
+          return;
+        }
         try { localStorage.setItem('wbSummaryPeriod', b.dataset.period); } catch { /* браузер без localStorage */ }
         viewSummary();
       }),
     );
+    document.getElementById('customRange').addEventListener('submit', (e) => {
+      e.preventDefault();
+      const f = e.target;
+      const from = f.from.value;
+      const to = f.to.value;
+      const errEl = document.getElementById('customRangeErr');
+      const days = from && to ? Math.round((Date.parse(to) - Date.parse(from)) / 86400000) + 1 : 0;
+      const err = !from || !to ? 'Укажите обе даты.' : from > to ? 'Дата «с» позже даты «по».' : to > data.today ? 'Дата «по» не может быть позже сегодняшней.' : days > 366 ? 'Промежуток не может быть длиннее года.' : '';
+      if (err) { errEl.textContent = err; return; }
+      try {
+        localStorage.setItem('wbSummaryPeriod', 'custom');
+        localStorage.setItem('wbSummaryCustom', JSON.stringify({ from, to }));
+      } catch { /* браузер без localStorage */ }
+      viewSummary();
+    });
   }
 
   // ---------- Товар ----------

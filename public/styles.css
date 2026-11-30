@@ -215,6 +215,9 @@ details.launch[open] > summary { margin-bottom: 10px; }
 .period-switch button:last-child { border-right: 0; }
 .period-switch button.active { background: var(--accent); color: #fff; }
 .period-switch button:hover:not(.active) { background: var(--accent-soft); }
+.custom-range { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; justify-content: flex-end; margin: 8px 0 4px; }
+.custom-range input[type=date] { padding: 5px 8px; border: 1px solid var(--line); border-radius: 8px; font: inherit; }
 @media (max-width: 760px) {
   .period-switch button { padding: 5px 8px; font-size: 12px; }
+  .custom-range { justify-content: flex-start; }
 }

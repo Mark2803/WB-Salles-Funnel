@@ -431,3 +431,30 @@ test('сводка: выбор периода, сравнение только �
   assert.equal(summaryPeriod(db, 'ерунда', today).key, '7');
   db.close();
 });
+
+test('сводка: свои даты из календаря', async () => {
+  const { overview, summaryPeriod, customPeriodError } = await import('../src/metrics.mjs');
+  const db = openDb('', { memory: true });
+  ensureProducts(db, [111]);
+  const today = '2026-11-30';
+  const ins = db.prepare('INSERT INTO funnel_daily(nm_id, date, open_count, cart_count, order_count, order_sum, buyout_count, buyout_sum, buyout_percent, wishlist_count, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)');
+  for (const d of dateRange(addDays(today, -29), today)) ins.run(111, d, 10, 2, 1, 500, 0, 0, null, 0, 'x');
+  const custom = { from: '2026-11-20', to: '2026-11-24' };
+  const per = summaryPeriod(db, 'custom', today, custom);
+  assert.deepEqual([per.key, per.from, per.to, per.days, per.prevFrom, per.prevTo], ['custom', '2026-11-20', '2026-11-24', 5, '2026-11-15', '2026-11-19']);
+  const [p] = overview(db, { ...DEFAULT_SETTINGS }, today, per);
+  assert.equal(p.week.open, 50);
+  assert.equal(p.prevFull, true);
+  assert.equal(p.changes.open, 0);
+  // график — 14 дней, заканчивается на дате «по»
+  assert.equal(p.sparkOrders.length, 14);
+  // проверки дат
+  assert.match(customPeriodError('2026-11-24', '2026-11-20', today), /позже/);
+  assert.match(customPeriodError('2026-11-20', '2026-12-05', today), /сегодняшней/);
+  assert.match(customPeriodError('2025-01-01', '2026-11-20', today), /года/);
+  assert.match(customPeriodError('', '2026-11-20', today), /обе даты/);
+  assert.equal(customPeriodError('2026-11-20', '2026-11-20', today), null);
+  // неверные даты без проверки — как 7 дней
+  assert.equal(summaryPeriod(db, 'custom', today, { from: 'x', to: 'y' }).key, '7');
+  db.close();
+});
