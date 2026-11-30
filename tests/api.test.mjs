@@ -46,6 +46,10 @@ test('API: вход, сбор, сводка, симулятор, планы, ж�
     assert.equal(ov.status, 200);
     assert.equal(ov.json.products.length, 3);
     assert.ok(ov.json.products[0].week.open > 0);
+    assert.equal(ov.json.period.key, '7');
+    const ov30 = await call('GET', '/api/overview?period=30');
+    assert.equal(ov30.json.period.key, '30');
+    assert.ok(ov30.json.products[0].week.open >= ov.json.products[0].week.open);
 
     // без заголовка защиты изменяющий запрос отклоняется
     assert.equal((await call('PUT', '/api/products/1293819178', { cost_per_unit: 250 }, { csrf: false })).status, 403);

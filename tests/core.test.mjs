@@ -391,3 +391,43 @@ test('конверсия подстраивается: свежие дни ве�
   const small = decayedRate([{ date: '2026-11-25', clicks: 10, orders: 0 }], '2026-11-26', { prior: 0.04 });
   assert.ok(small.rate > 0.025 && small.rate < 0.04);
 });
+
+test('сводка: выбор периода, сравнение только с полным прошлым периодом', async () => {
+  const { overview, summaryPeriod } = await import('../src/metrics.mjs');
+  const db = openDb('', { memory: true });
+  ensureProducts(db, [111]);
+  const today = '2026-11-30';
+  const ins = db.prepare('INSERT INTO funnel_daily(nm_id, date, open_count, cart_count, order_count, order_sum, buyout_count, buyout_sum, buyout_percent, wishlist_count, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)');
+  // данные есть только за последние 10 дней: по 10 переходов и 1 заказу в день
+  for (const d of dateRange(addDays(today, -9), today)) ins.run(111, d, 10, 2, 1, 500, 0, 0, null, 0, 'x');
+  const settings = { ...DEFAULT_SETTINGS };
+
+  const p7 = summaryPeriod(db, '7', today);
+  assert.deepEqual([p7.from, p7.to, p7.prevFrom, p7.prevTo, p7.days, p7.dataFrom], ['2026-11-24', today, '2026-11-17', '2026-11-23', 7, '2026-11-21']);
+  const [w] = overview(db, settings, today, '7');
+  assert.equal(w.week.open, 70);
+  // за прошлые 7 дней в базе только 3 дня — процент не показываем (было бы «▲ 133%»)
+  assert.equal(w.prevFull, false);
+  assert.equal(w.changes.open, null);
+  assert.equal(w.sparkOrders.length, 14);
+
+  const [y] = overview(db, settings, today, 'yesterday');
+  assert.equal(y.week.open, 10);
+  assert.equal(y.prevFull, true);
+  assert.equal(y.changes.open, 0);
+
+  const [m] = overview(db, settings, today, '30');
+  assert.equal(m.week.open, 100);
+  assert.equal(m.sparkOrders.length, 30);
+
+  const all = summaryPeriod(db, 'all', today);
+  assert.equal(all.from, '2026-11-21');
+  assert.equal(all.prevFrom, null);
+  const [a] = overview(db, settings, today, 'all');
+  assert.equal(a.week.open, 100);
+  assert.equal(a.changes.open, null);
+
+  // неизвестный период — 7 дней
+  assert.equal(summaryPeriod(db, 'ерунда', today).key, '7');
+  db.close();
+});

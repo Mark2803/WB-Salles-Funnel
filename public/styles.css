@@ -207,3 +207,14 @@ table.data tr.current td { background: var(--accent-soft); }
 .section-title { margin: 22px 0 6px; }
 details.launch > summary { cursor: pointer; list-style: revert; }
 details.launch[open] > summary { margin-bottom: 10px; }
+
+/* Переключатель периода на «Сводке» */
+.period-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.period-switch { display: inline-flex; flex-wrap: wrap; border: 1px solid var(--accent); border-radius: 8px; overflow: hidden; }
+.period-switch button { border: 0; border-right: 1px solid var(--accent); background: transparent; color: var(--accent); padding: 6px 12px; font-size: 13px; cursor: pointer; }
+.period-switch button:last-child { border-right: 0; }
+.period-switch button.active { background: var(--accent); color: #fff; }
+.period-switch button:hover:not(.active) { background: var(--accent-soft); }
+@media (max-width: 760px) {
+  .period-switch button { padding: 5px 8px; font-size: 12px; }
+}
