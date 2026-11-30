@@ -229,14 +229,29 @@
   async function viewSummary() {
     setActiveTab('summary');
     $app.innerHTML = '<p class="muted">Загрузка…</p>';
-    const data = await api('overview');
+    // Период запоминается в браузере; по умолчанию — 7 дней
+    const PERIODS = [['today', 'Сегодня'], ['yesterday', 'Вчера'], ['7', '7 дней'], ['14', '14 дней'], ['30', '30 дней'], ['all', 'Весь период']];
+    let periodKey = '7';
+    try { periodKey = localStorage.getItem('wbSummaryPeriod') || '7'; } catch { /* браузер без localStorage */ }
+    if (!PERIODS.some(([k]) => k === periodKey)) periodKey = '7';
+    const data = await api(`overview?period=${encodeURIComponent(periodKey)}`);
     state.overview = data;
+    const per = data.period;
+    const fmtDate = (d) => (d ? d.split('-').reverse().join('.') : '—');
+    const perTitle = per.key === 'today' ? 'Сводка за сегодня' : per.key === 'yesterday' ? 'Сводка за вчера' : per.key === 'all' ? 'Сводка за весь период' : `Сводка за ${per.label}`;
+    const perShort = per.key === 'all' ? 'за весь период' : per.key === 'today' || per.key === 'yesterday' ? per.label : per.short;
+    const perRange = per.from === per.to ? fmtDate(per.from) : `${fmtDate(per.from)} — ${fmtDate(per.to)}`;
+    const perNote = per.key === 'all' ? 'без сравнения' : `сравнение с ${per.prevFrom === per.prevTo ? fmtDate(per.prevFrom) : `${fmtDate(per.prevFrom)} — ${fmtDate(per.prevTo)}`}`;
+    const shortData = per.dataFrom && per.from < per.dataFrom;
     document.getElementById('mockBanner').classList.toggle('hidden', !data.mock);
     const ps = data.products;
     const sum = (f) => ps.reduce((s, p) => s + (f(p) || 0), 0);
     const cur = { open: sum((p) => p.week.open), orders: sum((p) => p.week.orders), orderSum: sum((p) => p.week.orderSum), spend: sum((p) => p.week.ads.spend), buyouts: sum((p) => p.week.buyouts) };
     const prev = { open: sum((p) => p.prevWeek.open), orders: sum((p) => p.prevWeek.orders), orderSum: sum((p) => p.prevWeek.orderSum) };
-    const ch = (a, b) => (b ? Math.round(((a - b) / b) * 100) : null);
+    const allPrevFull = per.key !== 'all' && ps.every((p) => p.prevFull);
+    const ch = (a, b) => (allPrevFull && b ? Math.round(((a - b) / b) * 100) : null);
+    // Изменение к прошлому периоду: если за прошлый период в базе не все дни — «мало данных» вместо «▲ 5000%»
+    const deltaP = (v, full) => (per.key === 'all' ? '' : !full ? '<span class="muted">мало данных</span>' : delta(v));
     const profitKnown = ps.filter((p) => p.weekProfit != null);
     const profit = profitKnown.length ? sum((p) => p.weekProfit) : null;
     const drr = cur.spend > 0 && cur.orderSum ? (cur.spend / cur.orderSum) * 100 : null;
@@ -250,13 +265,17 @@
     const hasData = ps.some((p) => p.week.days > 0);
 
     $app.innerHTML = `
-      <h1>Сводка за 7 дней</h1>
-      <p class="muted">По ${ps.length} артикулам · сравнение с предыдущими 7 днями · на ${esc(data.today)}</p>
+      <div class="period-head">
+        <h1>${esc(perTitle)}</h1>
+        <div class="period-switch" role="group" aria-label="Период">${PERIODS.map(([k, l]) => `<button type="button" class="${k === per.key ? 'active' : ''}" data-period="${k}">${l}</button>`).join('')}</div>
+      </div>
+      <p class="muted">По ${ps.length} артикулам · ${esc(perRange)} · ${esc(perNote)} · данные по дням есть с ${esc(fmtDate(per.dataFrom))}</p>
+      ${shortData ? `<div class="warn">Данные в базе есть только с ${esc(fmtDate(per.dataFrom))}, поэтому цифры не за полный период. Воронка копит историю сама — каждый день добавляется новый.</div>` : ''}
       ${hasData ? '' : '<div class="warn">Данных пока нет. Первый сбор начнётся сам в течение 10 минут после запуска (или нажмите «Обновить сейчас» вверху) и займёт несколько минут.</div>'}
       <div class="kpis">
-        <div class="kpi"><div class="label">Переходы в карточки</div><div class="value">${n(cur.open)}</div><div class="delta">${delta(ch(cur.open, prev.open))}</div></div>
-        <div class="kpi"><div class="label">Заказы, шт.</div><div class="value">${n(cur.orders)}</div><div class="delta">${delta(ch(cur.orders, prev.orders))}</div></div>
-        <div class="kpi"><div class="label">Заказы, ₽</div><div class="value">${rub(cur.orderSum)}</div><div class="delta">${delta(ch(cur.orderSum, prev.orderSum))}</div></div>
+        <div class="kpi"><div class="label">Переходы в карточки</div><div class="value">${n(cur.open)}</div><div class="delta">${deltaP(ch(cur.open, prev.open), allPrevFull)}</div></div>
+        <div class="kpi"><div class="label">Заказы, шт.</div><div class="value">${n(cur.orders)}</div><div class="delta">${deltaP(ch(cur.orders, prev.orders), allPrevFull)}</div></div>
+        <div class="kpi"><div class="label">Заказы, ₽</div><div class="value">${rub(cur.orderSum)}</div><div class="delta">${deltaP(ch(cur.orderSum, prev.orderSum), allPrevFull)}</div></div>
         <div class="kpi"><div class="label">Реклама, ₽</div><div class="value">${rub(cur.spend)}</div><div class="delta muted">${term('ДРР')} ${pct(drr)}</div></div>
         <div class="kpi"><div class="label">${term('Маржа', 'Маржа до рекламы')}</div><div class="value">${margin == null ? '—' : rub(margin)}</div><div class="delta muted">${term('Доля маржи на рекламу', 'реклама съела')} ${adShare == null ? '—' : `<b class="${adShare >= 100 ? 'down' : adShare >= 50 ? '' : 'up'}">${pct(adShare, 0)}</b>`}</div></div>
         <div class="kpi"><div class="label">Ожидаемая прибыль после рекламы</div><div class="value">${profit == null ? '—' : rub(profit)}</div><div class="delta muted">${noCost ? `нет себестоимости у ${noCost} арт.` : 'по всем артикулам'}</div></div>
@@ -270,7 +289,7 @@
         <div class="table-wrap"><table class="data">
           <thead><tr>
             <th></th><th>Товар</th><th class="num">Цена</th><th class="num">Остаток</th><th class="num">${term('Переходы')}</th><th class="num">${term('→ корзина')}</th><th class="num">${term('→ заказ')}</th>
-            <th class="num">Заказы</th><th>14 дней</th><th class="num">${term('ДРР')}</th><th class="num">${term('Доля маржи на рекламу', 'Реклама / маржа')}</th><th class="num" title="Ожидаемая: заказы × доля выкупа × прибыль с продажи − реклама">Прибыль 7 дн. (ожид.)</th><th class="num">Рейтинг</th><th>Стратегия</th>
+            <th class="num">Заказы</th><th>${ps[0]?.sparkOrders?.length || 14} дн.</th><th class="num">${term('ДРР')}</th><th class="num">${term('Доля маржи на рекламу', 'Реклама / маржа')}</th><th class="num" title="Ожидаемая: заказы × доля выкупа × прибыль с продажи − реклама">Прибыль ${esc(perShort)} (ожид.)</th><th class="num">Рейтинг</th><th>Стратегия</th>
           </tr></thead>
           <tbody>${ps
             .map(
@@ -279,10 +298,10 @@
               <td><div class="trunc">${esc(shortTitle(p.title, p.vendorCode))}</div><div class="small muted">${p.nmId}</div></td>
               <td class="num">${rub(p.snapshot.seller_price)}</td>
               <td class="num">${n(p.snapshot.stocks_wb)}<div class="small muted">${p.stockDays != null ? `~${p.stockDays} дн.` : ''}</div></td>
-              <td class="num">${n(p.week.open)}<div class="small">${delta(p.changes.open)}</div></td>
+              <td class="num">${n(p.week.open)}<div class="small">${deltaP(p.changes.open, p.prevFull)}</div></td>
               <td class="num">${pct(p.week.cartConv)}</td>
               <td class="num">${pct(p.week.orderConv)}</td>
-              <td class="num">${n(p.week.orders)}<div class="small">${delta(p.changes.orders)}</div></td>
+              <td class="num">${n(p.week.orders)}<div class="small">${deltaP(p.changes.orders, p.prevFull)}</div></td>
               <td>${C.spark(p.sparkOrders)}</td>
               <td class="num">${pct(p.week.ads.drr)}</td>
               <td class="num">${p.adShareOfMarginPct == null ? '—' : `<span class="${p.adShareOfMarginPct >= 100 ? 'down' : ''}">${pct(p.adShareOfMarginPct, 0)}</span>`}</td>
@@ -296,6 +315,12 @@
         <p class="small muted">Органических показов и общего CTR в API WB нет — воронка начинается с переходов в карточку. Показы и CTR есть по рекламе на странице товара.</p>
       </div>`;
     $app.querySelectorAll('tr[data-nm]').forEach((tr) => tr.addEventListener('click', () => (location.hash = `#/product/${tr.dataset.nm}`)));
+    $app.querySelectorAll('[data-period]').forEach((b) =>
+      b.addEventListener('click', () => {
+        try { localStorage.setItem('wbSummaryPeriod', b.dataset.period); } catch { /* браузер без localStorage */ }
+        viewSummary();
+      }),
+    );
   }
 
   // ---------- Товар ----------

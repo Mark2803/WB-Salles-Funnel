@@ -1,6 +1,6 @@
 // Расчёт показателей: воронка за период, реклама, юнит-экономика, остатки, тревоги.
 import { effectiveStatus } from './campaign-status.mjs';
-import { addDays, dateRange, todayMsk } from './dates.mjs';
+import { addDays, dateRange, daysBetween, todayMsk } from './dates.mjs';
 import { wilson } from './stats.mjs';
 
 const round = (v, d = 1) => (v == null || !Number.isFinite(v) ? null : Math.round(v * 10 ** d) / 10 ** d);
@@ -374,14 +374,52 @@ function statusOf(alerts) {
 }
 
 // ---------- Сводка по всем товарам ----------
-export function overview(db, settings, today = todayMsk()) {
-  const products = db.prepare('SELECT * FROM products WHERE active = 1 ORDER BY sort, nm_id').all();
-  return products.map((p) => productSummary(db, p, settings, today));
+// Периоды для переключателя на «Сводке». По умолчанию — 7 дней (сегодня включительно), как было всегда.
+export const SUMMARY_PERIODS = {
+  today: { label: 'сегодня', short: 'сегодня' },
+  yesterday: { label: 'вчера', short: 'вчера' },
+  7: { label: '7 дней', short: '7 дн.' },
+  14: { label: '14 дней', short: '14 дн.' },
+  30: { label: '30 дней', short: '30 дн.' },
+  all: { label: 'весь период', short: 'весь период' },
+};
+
+// С какой даты в базе есть воронка по дням (воронка копит данные сама: WB отдаёт по дням только последние дни)
+export function funnelDataFrom(db) {
+  return db.prepare('SELECT MIN(date) d FROM funnel_daily WHERE nm_id IN (SELECT nm_id FROM products WHERE active = 1)').get()?.d || null;
 }
 
-export function productSummary(db, p, settings, today = todayMsk()) {
-  const cur = periodMetrics(db, p.nm_id, addDays(today, -6), today);
-  const prev = periodMetrics(db, p.nm_id, addDays(today, -13), addDays(today, -7));
+// Даты выбранного периода и такого же периода перед ним (для «▲ %»). У «весь период» сравнения нет.
+export function summaryPeriod(db, key, today = todayMsk()) {
+  const k = Object.hasOwn(SUMMARY_PERIODS, String(key)) ? String(key) : '7';
+  const dataFrom = funnelDataFrom(db);
+  let from;
+  let to = today;
+  if (k === 'today') from = today;
+  else if (k === 'yesterday') from = to = addDays(today, -1);
+  else if (k === 'all') from = dataFrom && dataFrom < today ? dataFrom : today;
+  else from = addDays(today, -(Number(k) - 1));
+  const days = daysBetween(from, to) + 1;
+  const prevTo = k === 'all' ? null : addDays(from, -1);
+  const prevFrom = k === 'all' ? null : addDays(from, -days);
+  return { key: k, ...SUMMARY_PERIODS[k], from, to, days, prevFrom, prevTo, dataFrom };
+}
+
+export function overview(db, settings, today = todayMsk(), periodKey = '7') {
+  const products = db.prepare('SELECT * FROM products WHERE active = 1 ORDER BY sort, nm_id').all();
+  const period = summaryPeriod(db, periodKey, today);
+  return products.map((p) => productSummary(db, p, settings, today, period));
+}
+
+// period — из summaryPeriod; без него — последние 7 дней (так считают вкладка «Реклама», страница товара и сводка для ИИ)
+export function productSummary(db, p, settings, today = todayMsk(), period = null) {
+  const week = periodMetrics(db, p.nm_id, addDays(today, -6), today);
+  const prevWeek = periodMetrics(db, p.nm_id, addDays(today, -13), addDays(today, -7));
+  const cur = period ? periodMetrics(db, p.nm_id, period.from, period.to) : week;
+  const prev = period ? (period.prevFrom ? periodMetrics(db, p.nm_id, period.prevFrom, period.prevTo) : null) : prevWeek;
+  // Прошлый период сравниваем, только если за него в базе есть все дни — иначе «▲ 5000%» из-за того, что данных ещё не было
+  const prevFull = prev != null && prev.days >= daysBetween(prev.from, prev.to) + 1;
+  const change = (a, b) => (prevFull ? pctChange(a, b) : null);
   const last14 = periodMetrics(db, p.nm_id, addDays(today, -13), today);
   const snap = latestSnapshot(db, p.nm_id);
   const fb = feedbackStats(db, p.nm_id, today);
@@ -398,10 +436,14 @@ export function productSummary(db, p, settings, today = todayMsk()) {
   // Маржа: сколько заработали на заказах до рекламы (цена − все удержания − себестоимость) и какую долю съела реклама
   const marginWeek = unit.profitPerUnit != null ? round(cur.orders * ((unit.buyoutPct ?? 100) / 100) * unit.profitPerUnit, 0) : null;
   const adShareOfMarginPct = marginWeek > 0 && cur.ads.spend > 0 ? round((cur.ads.spend / marginWeek) * 100, 0) : null;
-  const alerts = buildAlerts({ cur, prev, snap, stockDays, fb, unit, settings });
+  // Тревоги всегда по 7 дням: их правила («реклама без заказов за 7 дней» и т. п.) рассчитаны на неделю
+  const alerts = buildAlerts({ cur: week, prev: prevWeek, snap, stockDays, fb, unit, settings });
+  // График заказов по дням: 14 дней, для длинных периодов — весь период (не больше 90 дней)
+  const sparkDays = Math.min(90, Math.max(14, period ? daysBetween(period.from, today) + 1 : 14));
+  const sparkFrom = addDays(today, -(sparkDays - 1));
   const spark = db
     .prepare('SELECT date, order_count FROM funnel_daily WHERE nm_id = ? AND date BETWEEN ? AND ? ORDER BY date')
-    .all(p.nm_id, addDays(today, -13), today);
+    .all(p.nm_id, sparkFrom, today);
   const byDate = Object.fromEntries(spark.map((r) => [r.date, r.order_count]));
   const plan = db.prepare("SELECT id, strategy_key, title, start_date FROM plans WHERE nm_id = ? AND status = 'active' ORDER BY id DESC LIMIT 1").get(p.nm_id);
   // Действующая реклама на товаре (для отметки в сводке)
@@ -421,12 +463,14 @@ export function productSummary(db, p, settings, today = todayMsk()) {
     cost: p.cost_per_unit,
     costSource: p.cost_source || null,
     snapshot: snap,
+    // week / prevWeek / weekProfit / weekMargin — за выбранный период (имена прежние, чтобы не ломать остальные вкладки)
     week: cur,
     prevWeek: prev,
+    prevFull,
     changes: {
-      open: pctChange(cur.open, prev.open),
-      orders: pctChange(cur.orders, prev.orders),
-      orderSum: pctChange(cur.orderSum, prev.orderSum),
+      open: change(cur.open, prev?.open),
+      orders: change(cur.orders, prev?.orders),
+      orderSum: change(cur.orderSum, prev?.orderSum),
     },
     unit,
     weekProfit: profit,
@@ -437,7 +481,7 @@ export function productSummary(db, p, settings, today = todayMsk()) {
     feedbacks: fb,
     alerts,
     status: statusOf(alerts),
-    sparkOrders: dateRange(addDays(today, -13), today).map((d) => byDate[d] ?? 0),
+    sparkOrders: dateRange(sparkFrom, today).map((d) => byDate[d] ?? 0),
     activePlan: plan || null,
     campaigns: ads,
   };
