@@ -69,7 +69,21 @@ test('API: вход, сбор, сводка, симулятор, планы, ж�
     prod = await call('GET', '/api/products/1293550875');
     assert.equal(prod.json.summary.costSource, 'manual');
     assert.equal((await call('GET', '/api/products/123')).status, 404);
-    assert.equal(prod.json.series.length, 30);
+    // страница товара — за тот же период, что и «Сводка»: по умолчанию 7 дней; короткий период — график за 14 дней
+    assert.equal(prod.json.series.length, 7);
+    assert.equal((await call('GET', '/api/products/1293550875?period=30')).json.series.length, 30);
+    const prodToday = await call('GET', '/api/products/1293550875?period=today');
+    assert.equal(prodToday.json.period.key, 'today');
+    assert.equal(prodToday.json.series.length, 14);
+    assert.equal((await call('GET', '/api/products/1293550875?period=custom&from=2026-12-01&to=2026-11-01')).status, 400);
+    // общий график магазина на «Сводке»
+    const ovDaily = await call('GET', '/api/overview?period=30');
+    assert.equal(ovDaily.json.daily.length, 30);
+    // «Что делать с товаром»
+    const advice = await call('GET', '/api/advice');
+    assert.equal(advice.status, 200);
+    assert.ok(advice.json.products.length > 0);
+    assert.ok(advice.json.products.every((p) => Array.isArray(p.problems)));
 
     const sim = await call('POST', '/api/simulate', { nmId: 1293819178, strategyKey: 'reviews', params: { reviews: 20 } });
     assert.equal(sim.status, 200);
@@ -82,6 +96,12 @@ test('API: вход, сбор, сводка, симулятор, планы, ж�
     const plans = await call('GET', '/api/plans');
     assert.equal(plans.json.plans[0].status, 'active');
     assert.ok(plans.json.plans[0].progress.days.length > 0);
+    // «до и после» — только факт; шаги плана отмечаются галочками
+    assert.equal(plans.json.plans[0].beforeAfter.rows.length, 5);
+    assert.ok(plans.json.plans[0].steps.length > 0);
+    const checks = await call('PUT', `/api/plans/${id}/checks`, { checks: [0, 2, 2, 99, 'x'] });
+    assert.deepEqual(checks.json.checks, [0, 2]);
+    assert.deepEqual((await call('GET', '/api/plans')).json.plans[0].checks, [0, 2]);
 
     const j = await call('GET', '/api/journal');
     assert.ok(j.json.entries.some((e) => e.text.includes('Запущена стратегия')));
@@ -104,6 +124,8 @@ test('API: вход, сбор, сводка, симулятор, планы, ж�
     const ads = await call('GET', '/api/ads');
     assert.equal(ads.status, 200);
     const item = ads.json.items[0];
+    assert.ok(['plus', 'minus', 'likely_plus', 'likely_minus', 'nodata', 'idle'].includes(item.verdict.key));
+    assert.equal(typeof item.week.spend, 'number');
     assert.equal(item.campaign.paymentType, 'cpc');
     assert.equal(item.inputs.bid, 9);
     assert.ok(item.forecast && item.comparison && item.recommendations.length > 0);

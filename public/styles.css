@@ -221,3 +221,82 @@ details.launch[open] > summary { margin-bottom: 10px; }
   .period-switch button { padding: 5px 8px; font-size: 12px; }
   .custom-range { justify-content: flex-start; }
 }
+
+/* ---- Понятнее (30.11.2026): сортировка, вкладки товара, раскрывающиеся списки ---- */
+.panel-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 10px; }
+.panel-head h2 { margin: 0; }
+.kpi.key { border-color: var(--accent); background: var(--accent-soft); }
+.block { display: block; }
+.tag.red.soft, .tag.green.soft { background: transparent; border: 1px solid currentColor; }
+
+/* Таблица товаров: сортировка по клику на заголовок */
+table.sortable th.sort { cursor: pointer; user-select: none; }
+table.sortable th.sort:hover { color: var(--text); }
+table.sortable th.sorted { color: var(--accent); }
+
+/* Тревоги по товарам: строка ведёт на товар */
+.alerts li.clickable { cursor: pointer; position: relative; padding-right: 26px; }
+.alerts li.clickable:hover { filter: brightness(0.97); }
+.alerts li .go { position: absolute; right: 10px; top: 7px; color: var(--muted); }
+.alerts ul.sub { margin: 3px 0 0; padding-left: 18px; }
+.alerts ul.sub li { background: transparent; padding: 0; margin: 2px 0; }
+
+/* Вкладки на странице товара */
+.subtabs { display: flex; gap: 4px; border-bottom: 1px solid var(--line); margin: 4px 0 16px; overflow-x: auto; }
+.subtabs button { border: 0; background: transparent; padding: 9px 14px; font: inherit; color: var(--muted); cursor: pointer; border-bottom: 2px solid transparent; white-space: nowrap; }
+.subtabs button.active { color: var(--accent); border-bottom-color: var(--accent); font-weight: 600; }
+
+/* Раскрывающиеся строки (реклама, «что делать»): стрелочка слева */
+details > summary { cursor: pointer; }
+details.ad-card > summary, details.advice-card > summary, details.ref > summary { list-style: none; }
+details.ad-card > summary::-webkit-details-marker, details.advice-card > summary::-webkit-details-marker, details.ref > summary::-webkit-details-marker { display: none; }
+.arrow::before { content: '▸'; display: inline-block; color: var(--accent); font-size: 14px; transition: transform .15s; }
+details[open] > summary .arrow::before { transform: rotate(90deg); }
+details.ref > summary h2 { display: inline; margin: 0; }
+details.ref > summary::before { content: '▸ '; color: var(--accent); }
+details.ref[open] > summary::before { content: '▾ '; }
+details.ref[open] > summary { margin-bottom: 12px; }
+.more-metrics > summary { color: var(--accent); margin: 4px 0; }
+
+/* Реклама: список кампаний */
+.ad-list { margin-bottom: 16px; }
+.ad-row { display: grid; grid-template-columns: 18px minmax(200px, 2.4fr) 110px 80px 100px 80px 150px 130px; gap: 10px; align-items: center; }
+.ad-row-head { padding: 0 17px 6px; }
+details.ad-card { padding: 0; margin-bottom: 8px; }
+details.ad-card > summary { padding: 12px 16px; }
+details.ad-card > summary:hover { background: #faf8fc; border-radius: var(--radius); }
+details.ad-card[open] > summary { border-bottom: 1px solid var(--line); }
+.ad-body { padding: 14px 16px 6px; }
+.ad-body h3 { margin-top: 14px; }
+
+/* Что делать с товаром */
+details.advice-card > summary.advice-head { display: grid; grid-template-columns: 18px minmax(220px, 1.3fr) 2fr auto; gap: 10px; align-items: center; }
+details.advice-card[open] > summary { margin-bottom: 10px; }
+ol.advice-list { list-style: none; padding: 0; margin: 0 0 6px; }
+ol.advice-list li { padding: 10px 12px; border-radius: 8px; margin-bottom: 8px; background: #f7f6f9; }
+ol.advice-list li.critical { background: #fdecec; }
+ol.advice-list li.warning { background: #fff6df; }
+ol.advice-list li.good { background: #e3f5ea; }
+ol.advice-list li.info { background: #eef3fc; }
+ol.advice-list li p { margin: 4px 0 0; }
+.strategy-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 8px; margin-top: 10px; }
+a.strategy-card { text-decoration: none; color: var(--text); display: block; }
+.strategy-detail { border-color: var(--accent); }
+.plan-card { border: 1px solid var(--line); border-radius: var(--radius); padding: 12px; margin-bottom: 10px; }
+ul.checklist { list-style: none; padding: 0; margin: 0; }
+ul.checklist li { margin-bottom: 6px; }
+ul.checklist label { display: flex; gap: 8px; align-items: flex-start; cursor: pointer; line-height: 1.4; }
+ul.checklist input { margin-top: 2px; }
+ul.checklist input:checked + * , ul.checklist label:has(input:checked) { color: var(--muted); text-decoration: line-through; }
+
+/* Настройки: цели — одной формой */
+.settings-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 4px 24px; }
+
+@media (max-width: 760px) {
+  .ad-row { grid-template-columns: 18px 1fr auto; }
+  .ad-row > :nth-child(3), .ad-row > :nth-child(4), .ad-row > :nth-child(5), .ad-row > :nth-child(7) { display: none; }
+  .ad-row-head { display: none; }
+  details.advice-card > summary.advice-head { grid-template-columns: 18px 1fr; }
+  details.advice-card > summary.advice-head > :nth-child(3), details.advice-card > summary.advice-head > :nth-child(4) { grid-column: 2; }
+}
+.settings-grid input { width: 100%; }
