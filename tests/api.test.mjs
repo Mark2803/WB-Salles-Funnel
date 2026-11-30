@@ -50,6 +50,10 @@ test('API: вход, сбор, сводка, симулятор, планы, ж�
     const ov30 = await call('GET', '/api/overview?period=30');
     assert.equal(ov30.json.period.key, '30');
     assert.ok(ov30.json.products[0].week.open >= ov.json.products[0].week.open);
+    const ovc = await call('GET', `/api/overview?period=custom&from=${ov.json.period.from}&to=${ov.json.period.to}`);
+    assert.equal(ovc.json.period.key, 'custom');
+    assert.equal(ovc.json.products[0].week.open, ov.json.products[0].week.open);
+    assert.equal((await call('GET', '/api/overview?period=custom&from=2026-11-20&to=2026-11-10')).status, 400);
 
     // без заголовка защиты изменяющий запрос отклоняется
     assert.equal((await call('PUT', '/api/products/1293819178', { cost_per_unit: 250 }, { csrf: false })).status, 403);

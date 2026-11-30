@@ -14,7 +14,7 @@ import {
 import { createManagementVerifier, createMockVerifier } from './management-auth.mjs';
 import { getSettings, saveSettings, nowIso } from './db.mjs';
 import { addDays, isDate, todayMsk } from './dates.mjs';
-import { baselineFor, overview, productSeries, productSummary, summaryPeriod } from './metrics.mjs';
+import { baselineFor, customPeriodError, overview, productSeries, productSummary, summaryPeriod } from './metrics.mjs';
 import { STRATEGIES, defaultParams, getStrategy, normalizeParams, planVsFact, simulate, strategyCatalog } from './strategies.mjs';
 import { buildClaudeSummary } from './summary.mjs';
 import { adsCalc, adsOverview, launchForecast, launchForecasts } from './ads.mjs';
@@ -117,13 +117,20 @@ export function createApi({ db, cfg, log = console, verifyToken }) {
   });
 
   // ---------- Сводка ----------
-  // ?period=today | yesterday | 7 | 14 | 30 | all (по умолчанию 7 дней)
+  // ?period=today | yesterday | 7 | 14 | 30 | all | custom&from=ГГГГ-ММ-ДД&to=ГГГГ-ММ-ДД (по умолчанию 7 дней)
   route('GET', '/api/overview', ({ url }) => {
     const settings = getSettings(db);
     const today = todayMsk();
     const runs = lastRuns(db, 1);
-    const period = summaryPeriod(db, url.searchParams.get('period') || '7', today);
-    return { today, period, products: overview(db, settings, today, period.key), lastSync: runs[0] || null, syncRunning: isSyncRunning(), mock: cfg.mock, settings };
+    const key = url.searchParams.get('period') || '7';
+    let custom = null;
+    if (key === 'custom') {
+      custom = { from: url.searchParams.get('from'), to: url.searchParams.get('to') };
+      const err = customPeriodError(custom.from, custom.to, today);
+      if (err) throw new HttpError(400, 'BAD_PERIOD', err);
+    }
+    const period = summaryPeriod(db, key, today, custom);
+    return { today, period, products: overview(db, settings, today, period), lastSync: runs[0] || null, syncRunning: isSyncRunning(), mock: cfg.mock, settings };
   });
 
   // ---------- Товар ----------

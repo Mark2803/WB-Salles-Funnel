@@ -1,6 +1,6 @@
 // Расчёт показателей: воронка за период, реклама, юнит-экономика, остатки, тревоги.
 import { effectiveStatus } from './campaign-status.mjs';
-import { addDays, dateRange, daysBetween, todayMsk } from './dates.mjs';
+import { addDays, dateRange, daysBetween, isDate, todayMsk } from './dates.mjs';
 import { wilson } from './stats.mjs';
 
 const round = (v, d = 1) => (v == null || !Number.isFinite(v) ? null : Math.round(v * 10 ** d) / 10 ** d);
@@ -382,7 +382,18 @@ export const SUMMARY_PERIODS = {
   14: { label: '14 дней', short: '14 дн.' },
   30: { label: '30 дней', short: '30 дн.' },
   all: { label: 'весь период', short: 'весь период' },
+  custom: { label: 'свои даты', short: 'за даты' },
 };
+export const CUSTOM_PERIOD_MAX_DAYS = 366;
+
+// Проверка своих дат из календаря. Возвращает текст ошибки или null.
+export function customPeriodError(from, to, today = todayMsk()) {
+  if (!isDate(from) || !isDate(to)) return 'Укажите обе даты: «с» и «по».';
+  if (from > to) return 'Дата «с» позже даты «по».';
+  if (to > today) return 'Дата «по» не может быть позже сегодняшней.';
+  if (daysBetween(from, to) + 1 > CUSTOM_PERIOD_MAX_DAYS) return 'Промежуток не может быть длиннее года.';
+  return null;
+}
 
 // С какой даты в базе есть воронка по дням (воронка копит данные сама: WB отдаёт по дням только последние дни)
 export function funnelDataFrom(db) {
@@ -390,14 +401,17 @@ export function funnelDataFrom(db) {
 }
 
 // Даты выбранного периода и такого же периода перед ним (для «▲ %»). У «весь период» сравнения нет.
-export function summaryPeriod(db, key, today = todayMsk()) {
-  const k = Object.hasOwn(SUMMARY_PERIODS, String(key)) ? String(key) : '7';
+// custom — { from, to } для своих дат (key = 'custom'); неверные даты — как 7 дней (API проверяет их заранее)
+export function summaryPeriod(db, key, today = todayMsk(), custom = null) {
+  let k = Object.hasOwn(SUMMARY_PERIODS, String(key)) ? String(key) : '7';
+  if (k === 'custom' && (!custom || customPeriodError(custom.from, custom.to, today))) k = '7';
   const dataFrom = funnelDataFrom(db);
   let from;
   let to = today;
   if (k === 'today') from = today;
   else if (k === 'yesterday') from = to = addDays(today, -1);
   else if (k === 'all') from = dataFrom && dataFrom < today ? dataFrom : today;
+  else if (k === 'custom') ({ from, to } = custom);
   else from = addDays(today, -(Number(k) - 1));
   const days = daysBetween(from, to) + 1;
   const prevTo = k === 'all' ? null : addDays(from, -1);
@@ -405,9 +419,10 @@ export function summaryPeriod(db, key, today = todayMsk()) {
   return { key: k, ...SUMMARY_PERIODS[k], from, to, days, prevFrom, prevTo, dataFrom };
 }
 
-export function overview(db, settings, today = todayMsk(), periodKey = '7') {
+// period — ключ ('7', '30', 'all'…) или готовый объект из summaryPeriod (для своих дат)
+export function overview(db, settings, today = todayMsk(), period = '7') {
   const products = db.prepare('SELECT * FROM products WHERE active = 1 ORDER BY sort, nm_id').all();
-  const period = summaryPeriod(db, periodKey, today);
+  if (typeof period !== 'object' || period === null) period = summaryPeriod(db, period, today);
   return products.map((p) => productSummary(db, p, settings, today, period));
 }
 
@@ -439,11 +454,13 @@ export function productSummary(db, p, settings, today = todayMsk(), period = nul
   // Тревоги всегда по 7 дням: их правила («реклама без заказов за 7 дней» и т. п.) рассчитаны на неделю
   const alerts = buildAlerts({ cur: week, prev: prevWeek, snap, stockDays, fb, unit, settings });
   // График заказов по дням: 14 дней, для длинных периодов — весь период (не больше 90 дней)
-  const sparkDays = Math.min(90, Math.max(14, period ? daysBetween(period.from, today) + 1 : 14));
-  const sparkFrom = addDays(today, -(sparkDays - 1));
+  // Для своих дат график заканчивается на дате «по»
+  const sparkTo = period?.key === 'custom' ? period.to : today;
+  const sparkDays = Math.min(90, Math.max(14, period ? daysBetween(period.from, sparkTo) + 1 : 14));
+  const sparkFrom = addDays(sparkTo, -(sparkDays - 1));
   const spark = db
     .prepare('SELECT date, order_count FROM funnel_daily WHERE nm_id = ? AND date BETWEEN ? AND ? ORDER BY date')
-    .all(p.nm_id, sparkFrom, today);
+    .all(p.nm_id, sparkFrom, sparkTo);
   const byDate = Object.fromEntries(spark.map((r) => [r.date, r.order_count]));
   const plan = db.prepare("SELECT id, strategy_key, title, start_date FROM plans WHERE nm_id = ? AND status = 'active' ORDER BY id DESC LIMIT 1").get(p.nm_id);
   // Действующая реклама на товаре (для отметки в сводке)
@@ -481,7 +498,7 @@ export function productSummary(db, p, settings, today = todayMsk(), period = nul
     feedbacks: fb,
     alerts,
     status: statusOf(alerts),
-    sparkOrders: dateRange(sparkFrom, today).map((d) => byDate[d] ?? 0),
+    sparkOrders: dateRange(sparkFrom, sparkTo).map((d) => byDate[d] ?? 0),
     activePlan: plan || null,
     campaigns: ads,
   };
